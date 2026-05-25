@@ -1,0 +1,666 @@
+import { revalidatePath } from 'next/cache'
+import { redirect } from 'next/navigation'
+import { supabase } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+
+interface PageProps {
+  params: Promise<{
+    leadId: string
+  }>
+}
+
+async function updateLead(formData: FormData) {
+  'use server'
+
+  const leadId = String(formData.get('lead_id') || '')
+  const leadStage = String(formData.get('lead_stage') || 'raw')
+  const leadTier = String(formData.get('lead_tier') || 'B1')
+  const nextAction = String(formData.get('next_action') || '')
+  const notes = String(formData.get('notes') || '')
+  const owner = String(formData.get('owner') || '')
+  const nextFollowupDate = String(formData.get('next_followup_date') || '')
+  const followupStatus = String(formData.get('followup_status') || 'pending')
+
+  const { error } = await supabase
+    .from('crm_leads')
+    .update({
+      lead_stage: leadStage,
+      lead_tier: leadTier,
+      next_action: nextAction,
+      notes,
+      owner,
+      next_followup_date: nextFollowupDate || null,
+      followup_status: followupStatus,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', Number(leadId))
+
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  await supabase.from('crm_lead_activities').insert({
+    lead_id: Number(leadId),
+    activity_type: 'lead_updated',
+    activity_title: 'Lead updated',
+    activity_body: `Stage: ${leadStage}, Priority: ${leadTier}, Follow-up: ${
+      nextFollowupDate || 'none'
+    }`,
+    actor: owner || 'Unknown',
+  })
+
+  revalidatePath(`/inside/crm/leads/${leadId}`)
+  redirect(`/inside/crm/leads/${leadId}`)
+}
+
+async function addContact(formData: FormData) {
+  'use server'
+
+  const leadId = String(formData.get('lead_id') || '')
+  const companyId = Number(formData.get('company_id'))
+  const contactName = String(formData.get('contact_name') || '')
+  const jobTitle = String(formData.get('job_title') || '')
+  const email = String(formData.get('email') || '')
+  const phone = String(formData.get('phone') || '')
+  const linkedinUrl = String(formData.get('linkedin_url') || '')
+  const notes = String(formData.get('notes') || '')
+  const isPrimary = formData.get('is_primary') === 'on'
+
+  if (!companyId || !contactName) {
+    throw new Error('Company ID and contact name are required')
+  }
+
+  if (isPrimary) {
+    await supabase
+      .from('crm_contacts')
+      .update({ is_primary: false })
+      .eq('company_id', companyId)
+  }
+
+  const { error } = await supabase.from('crm_contacts').insert({
+    company_id: companyId,
+    contact_name: contactName,
+    job_title: jobTitle,
+    email,
+    phone,
+    linkedin_url: linkedinUrl,
+    notes,
+    is_primary: isPrimary,
+    source: 'manual',
+    contact_status: 'new',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  })
+
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  await supabase.from('crm_lead_activities').insert({
+    lead_id: Number(leadId),
+    activity_type: 'contact_added',
+    activity_title: 'Contact added',
+    activity_body: `${contactName}${jobTitle ? ` · ${jobTitle}` : ''}`,
+    actor: 'Manual',
+  })
+
+  revalidatePath(`/inside/crm/leads/${leadId}`)
+  redirect(`/inside/crm/leads/${leadId}`)
+}
+
+async function addActivity(formData: FormData) {
+  'use server'
+
+  const leadId = Number(formData.get('lead_id'))
+  const activityType = String(formData.get('activity_type') || 'note_added')
+  const activityTitle = String(formData.get('activity_title') || '')
+  const activityBody = String(formData.get('activity_body') || '')
+  const actor = String(formData.get('actor') || 'Manual')
+
+  const { data, error } = await supabase
+    .from('crm_lead_activities')
+    .insert({
+      lead_id: leadId,
+      activity_type: activityType,
+      activity_title: activityTitle,
+      activity_body: activityBody,
+      actor,
+    })
+    .select('*')
+    .single()
+
+  console.log('Manual activity saved:', data)
+  console.log('Manual activity error:', error)
+
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  revalidatePath(`/inside/crm/leads/${leadId}`)
+  redirect(`/inside/crm/leads/${leadId}`)
+}
+
+
+export default async function LeadDetailPage({ params }: PageProps) {
+  const { leadId } = await params
+
+  const { data: lead, error } = await supabase
+    .from('crm_lead_view')
+    .select('*')
+    .eq('lead_id', leadId)
+    .single()
+
+  if (error || !lead) {
+    return (
+      <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-900">
+        <h1 className="text-2xl font-semibold text-red-600">Lead Not Found</h1>
+      </main>
+    )
+  }
+
+  const { data: contacts } = await supabase
+    .from('crm_contacts')
+    .select('*')
+    .eq('company_id', lead.company_id)
+    .order('is_primary', { ascending: false })
+    .order('created_at', { ascending: false })
+
+  const { data: activities } = await supabase
+    .from('crm_lead_activities')
+    .select('*')
+    .eq('lead_id', Number(leadId))
+    .order('created_at', { ascending: false })
+    .limit(20)
+
+  return (
+    <main className="min-h-screen bg-[#f5f7fb] text-slate-900">
+      <div className="mx-auto max-w-[1600px] px-6 py-8">
+        <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-start justify-between gap-6">
+            <div>
+              <p className="text-xs uppercase tracking-[0.3em] text-blue-600">
+                AXISWEAVE OS
+              </p>
+
+              <h1 className="mt-2 text-3xl font-semibold tracking-tight">
+                {lead.company_name}
+              </h1>
+
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+                  {lead.event_name}
+                </span>
+
+                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+                  {lead.company_country || 'Unknown Country'}
+                </span>
+
+                <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700">
+                  Booth {lead.booth_number || '-'}
+                </span>
+              </div>
+            </div>
+
+            <div className="text-right">
+              <p className="text-xs text-slate-500">Lead ID</p>
+              <p className="mt-1 text-lg font-semibold">#{lead.lead_id}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid grid-cols-1 gap-6 2xl:grid-cols-[2fr_1fr]">
+          <div className="space-y-6">
+            <Card title="Company Intelligence">
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                <Info label="Company" value={lead.company_name} />
+                <Info label="Website" value={lead.website} />
+                <Info label="Country" value={lead.company_country} />
+                <Info label="Lead Score" value={lead.lead_score} highlight />
+                <Info label="Lead Status" value={lead.lead_status} />
+                <Info label="Owner" value={lead.owner} />
+                <Info label="Next Follow-up" value={lead.next_followup_date} />
+                <Info label="Follow-up Status" value={lead.followup_status} />
+              </div>
+            </Card>
+
+            <Card title="Event Intelligence">
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                <Info label="Event" value={lead.event_name} />
+                <Info label="Venue" value={lead.venue_name} />
+                <Info label="Hall" value={lead.hall} />
+                <Info label="Booth" value={lead.booth_number} />
+                <Info label="Start Date" value={lead.start_date} />
+                <Info label="Organizer" value={lead.organizer_name} />
+              </div>
+            </Card>
+
+            <Card title="Contacts">
+              <div className="space-y-4">
+                {contacts && contacts.length > 0 ? (
+                  contacts.map((contact) => (
+                    <div
+                      key={contact.id}
+                      className="rounded-xl border border-slate-200 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-4">
+                        <div>
+                          <p className="font-medium">{contact.contact_name}</p>
+                          <p className="mt-1 text-sm text-slate-500">
+                            {contact.job_title || '-'}
+                          </p>
+                          <p className="mt-2 text-sm text-slate-600">
+                            {contact.email ||
+                              contact.phone ||
+                              contact.linkedin_url ||
+                              ''}
+                          </p>
+                        </div>
+
+                        {contact.is_primary ? (
+                          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs text-blue-700">
+                            Primary
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
+                    No contacts yet
+                  </div>
+                )}
+
+                <form
+                  action={addContact}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                >
+                  <input type="hidden" name="lead_id" value={lead.lead_id} />
+                  <input type="hidden" name="company_id" value={lead.company_id} />
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <input
+                      name="contact_name"
+                      placeholder="Contact name"
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                      required
+                    />
+
+                    <input
+                      name="job_title"
+                      placeholder="Job title"
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                    />
+
+                    <input
+                      name="email"
+                      placeholder="Email"
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                    />
+
+                    <input
+                      name="phone"
+                      placeholder="Phone"
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                    />
+
+                    <input
+                      name="linkedin_url"
+                      placeholder="LinkedIn URL"
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm md:col-span-2"
+                    />
+
+                    <textarea
+                      name="notes"
+                      placeholder="Contact notes"
+                      className="min-h-[90px] rounded-xl border border-slate-300 px-4 py-3 text-sm md:col-span-2"
+                    />
+                  </div>
+
+                  <label className="mt-3 flex items-center gap-2 text-sm text-slate-600">
+                    <input type="checkbox" name="is_primary" />
+                    Set as primary contact
+                  </label>
+
+                  <button
+                    type="submit"
+                    className="mt-4 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700"
+                  >
+                    Add Contact
+                  </button>
+                </form>
+              </div>
+            </Card>
+          </div>
+
+          <div className="space-y-6">
+            <form
+              action={updateLead}
+              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+            >
+              <input type="hidden" name="lead_id" value={lead.lead_id} />
+
+              <h2 className="text-lg font-semibold">Sales Workspace</h2>
+
+              <div className="mt-5 space-y-5">
+                <Field label="Lead Stage">
+                  <select
+                    name="lead_stage"
+                    defaultValue={lead.lead_stage || 'raw'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="raw">raw</option>
+                    <option value="qualified">qualified</option>
+                    <option value="contacted">contacted</option>
+                    <option value="meeting">meeting</option>
+                    <option value="proposal">proposal</option>
+                    <option value="negotiation">negotiation</option>
+                    <option value="won">won</option>
+                    <option value="lost">lost</option>
+                  </select>
+                </Field>
+
+                <Field label="Priority">
+                  <select
+                    name="lead_tier"
+                    defaultValue={lead.lead_tier || 'B1'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="A1">A1</option>
+                    <option value="A">A</option>
+                    <option value="B">B</option>
+                    <option value="B1">B1</option>
+                    <option value="C">C</option>
+                  </select>
+                </Field>
+
+                <Field label="Owner">
+                  <input
+                    name="owner"
+                    defaultValue={lead.owner || ''}
+                    placeholder="Owner name..."
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  />
+                </Field>
+
+                <Field label="Next Follow-up Date">
+                  <input
+                    type="date"
+                    name="next_followup_date"
+                    defaultValue={lead.next_followup_date || ''}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  />
+                </Field>
+
+                <Field label="Follow-up Status">
+                  <select
+                    name="followup_status"
+                    defaultValue={lead.followup_status || 'pending'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="pending">pending</option>
+                    <option value="scheduled">scheduled</option>
+                    <option value="done">done</option>
+                    <option value="overdue">overdue</option>
+                  </select>
+                </Field>
+
+                <Field label="Next Action">
+                  <textarea
+                    name="next_action"
+                    className="mt-2 min-h-[110px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                    defaultValue={lead.next_action || ''}
+                  />
+                </Field>
+
+                <Field label="Internal Notes">
+                  <textarea
+                    name="notes"
+                    className="mt-2 min-h-[160px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                    defaultValue={lead.notes || ''}
+                  />
+                </Field>
+
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-blue-700"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+  <h2 className="text-lg font-semibold">
+    Manual Log Activity
+  </h2>
+
+  <form
+    action={addActivity}
+    className="mt-5 space-y-4"
+  >
+    <input
+      type="hidden"
+      name="lead_id"
+      value={lead.lead_id}
+    />
+
+    <Field label="Activity Type">
+      <select
+        name="activity_type"
+        className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+      >
+        <option value="note_added">note_added</option>
+        <option value="email_sent">email_sent</option>
+        <option value="meeting_created">meeting_created</option>
+        <option value="proposal_sent">proposal_sent</option>
+        <option value="followup_done">followup_done</option>
+        <option value="status_changed">status_changed</option>
+      </select>
+    </Field>
+
+    <Field label="Title">
+      <input
+        name="activity_title"
+        placeholder="Activity title..."
+        className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+      />
+    </Field>
+
+    <Field label="Description">
+      <textarea
+        name="activity_body"
+        placeholder="What happened?"
+        className="mt-2 min-h-[120px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+      />
+    </Field>
+
+    <Field label="Actor">
+      <input
+        name="actor"
+        defaultValue={lead.owner || 'Aria'}
+        className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+      />
+    </Field>
+
+    <button
+      type="submit"
+      className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white hover:bg-slate-800"
+    >
+      Log Activity
+    </button>
+  </form>
+</div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+              <h2 className="text-lg font-semibold">Activity Timeline</h2>
+
+              <div className="mt-5 space-y-3">
+                {activities?.length ? (
+                  activities.map((activity) => (
+                    <div
+  key={activity.id}
+  className={`rounded-xl border p-4 ${getActivityStyle(activity.activity_type).border}`}
+>
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2">
+  <span>{getActivityStyle(activity.activity_type).icon}</span>
+  <p className="font-medium text-slate-900">
+    {activity.activity_title ||
+      getActivityStyle(activity.activity_type).label}
+  </p>
+  <span
+    className={`rounded-full px-2 py-1 text-[11px] ${getActivityStyle(activity.activity_type).badge}`}
+  >
+    {getActivityStyle(activity.activity_type).label}
+  </span>
+</div>
+
+                        <span className="text-xs text-slate-400">
+                          {activity.created_at
+                            ? new Date(activity.created_at).toLocaleString()
+                            : ''}
+                        </span>
+                      </div>
+
+                      <p className="mt-2 text-sm text-slate-600">
+                        {activity.activity_body || '-'}
+                      </p>
+
+                      <p className="mt-2 text-xs text-slate-400">
+                        Actor: {activity.actor || '-'}
+                      </p>
+                    </div>
+                  ))
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
+                    No activity yet
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+function Card({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <h2 className="mb-5 text-lg font-semibold">{title}</h2>
+      {children}
+    </div>
+  )
+}
+
+function Info({
+  label,
+  value,
+  highlight = false,
+}: {
+  label: string
+  value: unknown
+  highlight?: boolean
+}) {
+  return (
+    <div>
+      <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
+      <p className={`mt-1 ${highlight ? 'font-semibold text-emerald-600' : ''}`}>
+        {value ? String(value) : '-'}
+      </p>
+    </div>
+  )
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <div>
+      <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
+      {children}
+    </div>
+  )
+}
+
+function getActivityStyle(type: string) {
+  const styles: Record<
+    string,
+    {
+      label: string
+      badge: string
+      border: string
+      icon: string
+    }
+  > = {
+    contact_added: {
+      label: 'Contact Added',
+      badge: 'bg-blue-50 text-blue-700',
+      border: 'border-blue-200',
+      icon: '👤',
+    },
+    lead_updated: {
+      label: 'Lead Updated',
+      badge: 'bg-slate-100 text-slate-700',
+      border: 'border-slate-200',
+      icon: '✏️',
+    },
+    email_sent: {
+      label: 'Email Sent',
+      badge: 'bg-cyan-50 text-cyan-700',
+      border: 'border-cyan-200',
+      icon: '✉️',
+    },
+    meeting_created: {
+      label: 'Meeting Created',
+      badge: 'bg-violet-50 text-violet-700',
+      border: 'border-violet-200',
+      icon: '📅',
+    },
+    proposal_sent: {
+      label: 'Proposal Sent',
+      badge: 'bg-amber-50 text-amber-700',
+      border: 'border-amber-200',
+      icon: '📄',
+    },
+    followup_done: {
+      label: 'Follow-up Done',
+      badge: 'bg-emerald-50 text-emerald-700',
+      border: 'border-emerald-200',
+      icon: '✅',
+    },
+    note_added: {
+      label: 'Note Added',
+      badge: 'bg-indigo-50 text-indigo-700',
+      border: 'border-indigo-200',
+      icon: '📝',
+    },
+    status_changed: {
+      label: 'Status Changed',
+      badge: 'bg-fuchsia-50 text-fuchsia-700',
+      border: 'border-fuchsia-200',
+      icon: '🔁',
+    },
+  }
+
+  return (
+    styles[type] || {
+      label: type || 'Activity',
+      badge: 'bg-slate-100 text-slate-700',
+      border: 'border-slate-200',
+      icon: '•',
+    }
+  )
+}
