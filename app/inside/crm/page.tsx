@@ -1,17 +1,26 @@
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
 import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
+type StageSummaryRow = {
+  lead_stage: string | null
+  lead_count: number | string | null
+}
+
+type EventSummaryRow = {
+  event_name: string | null
+  lead_count: number | string | null
+}
+
 export default async function CrmDashboardPage() {
-  const authSupabase = await createClient()
+  const supabase = await createClient()
 
   const {
     data: { user },
-  } = await authSupabase.auth.getUser()
+  } = await supabase.auth.getUser()
 
-  const { data: appUser } = await authSupabase
+  const { data: appUser } = await supabase
     .from('app_users')
     .select('full_name, role')
     .eq('id', user?.id)
@@ -26,10 +35,9 @@ export default async function CrmDashboardPage() {
       event_name,
       lead_stage,
       owner,
-      next_followup_date,
-      followup_status
+      next_followup_date
     `)
-    .limit(5000)
+    .range(0, 4999)
 
   if (appUser?.role === 'sales') {
     leadQuery = leadQuery.eq('owner', appUser.full_name)
@@ -39,10 +47,28 @@ export default async function CrmDashboardPage() {
     leadQuery = leadQuery.in('lead_stage', ['raw', 'qualified'])
   }
 
-  const { data: visibleLeads } = await leadQuery
+  const { data: visibleLeads, error: leadError } = await leadQuery
 
-  const leads = visibleLeads || []
-  const leadCount = leads.length
+if (leadError) {
+  return (
+    <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-900">
+      <h1 className="text-2xl font-semibold text-red-600">
+        Dashboard Lead Query Error
+      </h1>
+
+      <pre className="mt-4 whitespace-pre-wrap rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        {JSON.stringify(leadError, null, 2)}
+      </pre>
+    </main>
+  )
+}
+
+const { count: leadTotalCount } = await supabase
+  .from('crm_lead_view')
+  .select('*', { count: 'exact', head: true })
+
+const leads = visibleLeads || []
+const leadCount = leadTotalCount || 0
 
   const companyIds = Array.from(
     new Set(leads.map((lead) => lead.company_id).filter(Boolean)),
@@ -65,7 +91,7 @@ export default async function CrmDashboardPage() {
         contact_name,
         email,
         created_at,
-        company:crm_companies (
+        company:crm_companies!crm_contacts_company_id_fkey (
           company_name
         )
       `)
@@ -82,7 +108,7 @@ export default async function CrmDashboardPage() {
         email,
         created_at,
         company_id,
-        company:crm_companies (
+        company:crm_companies!crm_contacts_company_id_fkey (
           company_name
         )
       `)
@@ -94,62 +120,67 @@ export default async function CrmDashboardPage() {
     contactCount = recentContacts.length
   }
 
-  const stageCounts =
-    leads.reduce<Record<string, number>>((acc, row) => {
-      const stage = row.lead_stage || 'unknown'
-      acc[stage] = (acc[stage] || 0) + 1
-      return acc
-    }, {}) || {}
+  
 
   const today = new Date().toISOString().split('T')[0]
 
   const todayFollowups = leads
-    .filter(
-      (lead) =>
-        lead.next_followup_date &&
-        String(lead.next_followup_date).startsWith(today) &&
-        lead.followup_status !== 'done',
-    )
-    .slice(0, 8)
+  .filter(
+    (lead) =>
+      lead.next_followup_date &&
+      String(lead.next_followup_date).startsWith(today),
+  )
+  .slice(0, 8)
 
-  const upcomingFollowups = leads
-    .filter(
-      (lead) =>
-        lead.next_followup_date &&
-        String(lead.next_followup_date) >= today &&
-        lead.followup_status !== 'done',
-    )
-    .sort((a, b) =>
-      String(a.next_followup_date).localeCompare(
-        String(b.next_followup_date),
-      ),
-    )
-    .slice(0, 8)
+const upcomingFollowups = leads
+  .filter(
+    (lead) =>
+      lead.next_followup_date &&
+      String(lead.next_followup_date) >= today,
+  )
+  .sort((a, b) =>
+    String(a.next_followup_date).localeCompare(
+      String(b.next_followup_date),
+    ),
+  )
+  .slice(0, 8)
 
-  const overdueFollowups = leads
-    .filter(
-      (lead) =>
-        lead.next_followup_date &&
-        String(lead.next_followup_date) < today &&
-        lead.followup_status !== 'done',
-    )
-    .sort((a, b) =>
-      String(a.next_followup_date).localeCompare(
-        String(b.next_followup_date),
-      ),
-    )
-    .slice(0, 8)
+const overdueFollowups = leads
+  .filter(
+    (lead) =>
+      lead.next_followup_date &&
+      String(lead.next_followup_date) < today,
+  )
+  .sort((a, b) =>
+    String(a.next_followup_date).localeCompare(
+      String(b.next_followup_date),
+    ),
+  )
+  .slice(0, 8)
 
-  const eventCounts =
-    leads.reduce<Record<string, number>>((acc, row) => {
-      const name = row.event_name || 'Unknown'
-      acc[name] = (acc[name] || 0) + 1
-      return acc
-    }, {}) || {}
+const { data: stageSummary } = await supabase
+  .from('crm_lead_stage_summary')
+  .select('lead_stage, lead_count')
+  .returns<StageSummaryRow[]>()
 
-  const sortedEvents = Object.entries(eventCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
+const { data: eventSummary } = await supabase
+  .from('crm_event_lead_summary')
+  .select('event_name, lead_count')
+  .limit(6)
+  .returns<EventSummaryRow[]>()
+
+const stageCounts: Record<string, number> = Object.fromEntries(
+  (stageSummary || []).map((row) => [
+    row.lead_stage || 'unknown',
+    Number(row.lead_count || 0),
+  ]),
+)
+
+const sortedEvents: [string, number][] = (eventSummary || []).map((row) => [
+  row.event_name || 'Unknown',
+  Number(row.lead_count || 0),
+])
+
 
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-slate-900">
@@ -315,7 +346,7 @@ export default async function CrmDashboardPage() {
                       </p>
 
                       <p className="mt-1 text-sm text-slate-500">
-                        {contact.company?.[0]?.company_name || '-'}
+                        {contact.company?.company_name || '-'}
                       </p>
 
                       <p className="mt-2 text-sm text-slate-600">

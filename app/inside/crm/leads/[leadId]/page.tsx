@@ -1,6 +1,5 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { supabase } from '@/lib/supabase'
 import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
@@ -13,6 +12,7 @@ interface PageProps {
 
 async function updateLead(formData: FormData) {
   'use server'
+  const supabase = await createClient()
 
   const leadId = String(formData.get('lead_id') || '')
   const leadStage = String(formData.get('lead_stage') || 'raw')
@@ -57,6 +57,7 @@ async function updateLead(formData: FormData) {
 
 async function addContact(formData: FormData) {
   'use server'
+  const supabase = await createClient()
 
   const leadId = String(formData.get('lead_id') || '')
   const companyId = Number(formData.get('company_id'))
@@ -112,6 +113,7 @@ async function addContact(formData: FormData) {
 
 async function addActivity(formData: FormData) {
   'use server'
+  const supabase = await createClient()
 
   const leadId = Number(formData.get('lead_id'))
   const activityType = String(formData.get('activity_type') || 'note_added')
@@ -146,13 +148,13 @@ async function addActivity(formData: FormData) {
 export default async function LeadDetailPage({ params }: PageProps) {
   const { leadId } = await params
 
-    const authSupabase = await createClient()
+    const supabase = await createClient()
 
   const {
     data: { user },
-  } = await authSupabase.auth.getUser()
+  } = await supabase.auth.getUser()
 
-  const { data: appUser } = await authSupabase
+  const { data: appUser } = await supabase
     .from('app_users')
     .select('full_name, role')
     .eq('id', user?.id)

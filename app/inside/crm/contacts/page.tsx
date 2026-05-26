@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
 import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
@@ -19,13 +18,13 @@ export default async function ContactsPage({
   const search = params.search || ''
   const primary = params.primary || ''
 
-  const authSupabase = await createClient()
+  const supabase = await createClient()
 
   const {
     data: { user },
-  } = await authSupabase.auth.getUser()
+  } = await supabase.auth.getUser()
 
-  const { data: appUser } = await authSupabase
+  const { data: appUser } = await supabase
     .from('app_users')
     .select('full_name, role')
     .eq('id', user?.id)
@@ -64,11 +63,11 @@ export default async function ContactsPage({
       linkedin_url,
       is_primary,
       company_id,
-      company:crm_companies (
-        id,
-        company_name,
-        country
-      )
+      company:crm_companies!crm_contacts_company_id_fkey (
+  id,
+  company_name,
+  country
+)
     `)
     .order('created_at', { ascending: false })
     .limit(200)
@@ -135,9 +134,9 @@ export default async function ContactsPage({
             </p>
 
             <p className="mt-2 text-xs text-slate-500">
-              Current user: {appUser?.full_name || user?.email || 'User'} ·{' '}
-              {appUser?.role || 'user'}
-            </p>
+  Current user: {appUser?.full_name || user?.email || 'User'} ·{' '}
+  {appUser?.role || 'user'} · {user?.id}
+</p>
           </div>
 
           <Link
@@ -286,7 +285,7 @@ export default async function ContactsPage({
 
                     <td className="px-5 py-3">
                       <Link
-                        href={`/inside/crm/leads/${contact.company_id}`}
+                        href={`/inside/crm/companies/${contact.company_id}`}
                         className="font-medium text-slate-900 hover:text-blue-600 hover:underline"
                       >
                         {contact.company?.[0]?.company_name || '-'}

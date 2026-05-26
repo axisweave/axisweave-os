@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
 import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
@@ -16,13 +15,13 @@ interface PageProps {
 export default async function LeadsPage({ searchParams }: PageProps) {
   const params = await searchParams
 
-    const authSupabase = await createClient()
+    const supabase = await createClient()
 
   const {
     data: { user },
-  } = await authSupabase.auth.getUser()
+  } = await supabase.auth.getUser()
 
-  const { data: appUser } = await authSupabase
+  const { data: appUser } = await supabase
     .from('app_users')
     .select('full_name, role')
     .eq('id', user?.id)
