@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +15,18 @@ interface PageProps {
 
 export default async function LeadsPage({ searchParams }: PageProps) {
   const params = await searchParams
+
+    const authSupabase = await createClient()
+
+  const {
+    data: { user },
+  } = await authSupabase.auth.getUser()
+
+  const { data: appUser } = await authSupabase
+    .from('app_users')
+    .select('full_name, role')
+    .eq('id', user?.id)
+    .single()
 
   const search = params.search || ''
   const event = params.event || ''
@@ -72,6 +85,14 @@ const to = from + pageSize - 1
 
   if (country) {
     query = query.eq('company_country', country)
+  }
+
+    if (appUser?.role === 'sales') {
+    query = query.eq('owner', appUser.full_name)
+  }
+
+  if (appUser?.role === 'intern') {
+    query = query.in('lead_stage', ['raw', 'qualified'])
   }
 
   const { data: leads, error, count } = await query.range(from, to)

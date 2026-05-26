@@ -1,100 +1,149 @@
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
 export default async function CrmDashboardPage() {
-  const { count: leadCount } = await supabase
-    .from('crm_leads')
-    .select('*', { count: 'exact', head: true })
+  const authSupabase = await createClient()
 
-  const { count: contactCount } = await supabase
-    .from('crm_contacts')
-    .select('*', { count: 'exact', head: true })
+  const {
+    data: { user },
+  } = await authSupabase.auth.getUser()
 
-  const { data: recentContacts } = await supabase
-    .from('crm_contacts')
+  const { data: appUser } = await authSupabase
+    .from('app_users')
+    .select('full_name, role')
+    .eq('id', user?.id)
+    .single()
+
+  let leadQuery = supabase
+    .from('crm_lead_view')
     .select(`
-      id,
-      contact_name,
-      email,
-      created_at,
-      company:crm_companies (
-        company_name
-      )
+      lead_id,
+      company_id,
+      company_name,
+      event_name,
+      lead_stage,
+      owner,
+      next_followup_date,
+      followup_status
     `)
-    .order('created_at', { ascending: false })
-    .limit(8)
+    .limit(5000)
 
-  const { data: stageRows } = await supabase
-    .from('crm_leads')
-    .select('lead_stage')
+  if (appUser?.role === 'sales') {
+    leadQuery = leadQuery.eq('owner', appUser.full_name)
+  }
+
+  if (appUser?.role === 'intern') {
+    leadQuery = leadQuery.in('lead_stage', ['raw', 'qualified'])
+  }
+
+  const { data: visibleLeads } = await leadQuery
+
+  const leads = visibleLeads || []
+  const leadCount = leads.length
+
+  const companyIds = Array.from(
+    new Set(leads.map((lead) => lead.company_id).filter(Boolean)),
+  )
+
+  let contactCount = 0
+  let recentContacts: any[] = []
+
+  if (appUser?.role === 'admin') {
+    const { count } = await supabase
+      .from('crm_contacts')
+      .select('*', { count: 'exact', head: true })
+
+    contactCount = count || 0
+
+    const { data } = await supabase
+      .from('crm_contacts')
+      .select(`
+        id,
+        contact_name,
+        email,
+        created_at,
+        company:crm_companies (
+          company_name
+        )
+      `)
+      .order('created_at', { ascending: false })
+      .limit(8)
+
+    recentContacts = data || []
+  } else if (companyIds.length > 0) {
+    const { data } = await supabase
+      .from('crm_contacts')
+      .select(`
+        id,
+        contact_name,
+        email,
+        created_at,
+        company_id,
+        company:crm_companies (
+          company_name
+        )
+      `)
+      .in('company_id', companyIds)
+      .order('created_at', { ascending: false })
+      .limit(8)
+
+    recentContacts = data || []
+    contactCount = recentContacts.length
+  }
 
   const stageCounts =
-    stageRows?.reduce<Record<string, number>>((acc, row) => {
+    leads.reduce<Record<string, number>>((acc, row) => {
       const stage = row.lead_stage || 'unknown'
-
       acc[stage] = (acc[stage] || 0) + 1
-
       return acc
     }, {}) || {}
+
   const today = new Date().toISOString().split('T')[0]
-  const { data: todayFollowups } = await supabase
-    .from('crm_lead_view')
-    .select(`
-      lead_id,
-      company_name,
-      owner,
-      next_followup_date,
-      followup_status
-    `)
-    .not('next_followup_date', 'is', null)
-    .eq('next_followup_date', today)
-    .neq('followup_status', 'done')
-    .order('next_followup_date', { ascending: true })
-    .limit(8)
 
-  const { data: upcomingFollowups } = await supabase
-    .from('crm_lead_view')
-    .select(`
-      lead_id,
-      company_name,
-      owner,
-      next_followup_date,
-      followup_status
-    `)
-    .not('next_followup_date', 'is', null)
-    .gte('next_followup_date', today)
-    .neq('followup_status', 'done')
-    .order('next_followup_date', { ascending: true })
-    .limit(8)
+  const todayFollowups = leads
+    .filter(
+      (lead) =>
+        lead.next_followup_date &&
+        String(lead.next_followup_date).startsWith(today) &&
+        lead.followup_status !== 'done',
+    )
+    .slice(0, 8)
 
-  const { data: overdueFollowups } = await supabase
-    .from('crm_lead_view')
-    .select(`
-      lead_id,
-      company_name,
-      owner,
-      next_followup_date,
-      followup_status
-    `)
-    .not('next_followup_date', 'is', null)
-    .lt('next_followup_date', today)
-    .neq('followup_status', 'done')
-    .order('next_followup_date', { ascending: true })
-    .limit(8)
+  const upcomingFollowups = leads
+    .filter(
+      (lead) =>
+        lead.next_followup_date &&
+        String(lead.next_followup_date) >= today &&
+        lead.followup_status !== 'done',
+    )
+    .sort((a, b) =>
+      String(a.next_followup_date).localeCompare(
+        String(b.next_followup_date),
+      ),
+    )
+    .slice(0, 8)
 
-  const { data: topEvents } = await supabase
-    .from('crm_lead_view')
-    .select('event_name')
-    .limit(2000)
+  const overdueFollowups = leads
+    .filter(
+      (lead) =>
+        lead.next_followup_date &&
+        String(lead.next_followup_date) < today &&
+        lead.followup_status !== 'done',
+    )
+    .sort((a, b) =>
+      String(a.next_followup_date).localeCompare(
+        String(b.next_followup_date),
+      ),
+    )
+    .slice(0, 8)
 
   const eventCounts =
-    topEvents?.reduce<Record<string, number>>((acc, row) => {
+    leads.reduce<Record<string, number>>((acc, row) => {
       const name = row.event_name || 'Unknown'
-
       acc[name] = (acc[name] || 0) + 1
-
       return acc
     }, {}) || {}
 
@@ -118,6 +167,11 @@ export default async function CrmDashboardPage() {
             <p className="mt-3 text-sm text-slate-600">
               Exhibition lead intelligence and sales workspace.
             </p>
+
+            <p className="mt-2 text-xs text-slate-500">
+              Current user: {appUser?.full_name || user?.email || 'User'} ·{' '}
+              {appUser?.role || 'user'}
+            </p>
           </div>
 
           <div className="flex items-center gap-3">
@@ -139,44 +193,44 @@ export default async function CrmDashboardPage() {
 
         <section className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-4">
           <DashboardCard
-            title="Total Leads"
-            value={leadCount || 0}
-            note="CRM lead records"
+            title="Visible Leads"
+            value={leadCount}
+            note={
+              appUser?.role === 'admin'
+                ? 'All CRM lead records'
+                : 'Permission-filtered leads'
+            }
           />
 
           <DashboardCard
-            title="Total Contacts"
-            value={contactCount || 0}
-            note="Known contact records"
+            title="Visible Contacts"
+            value={contactCount}
+            note="Contacts within permission scope"
           />
 
           <DashboardCard
             title="Primary Events"
             value={sortedEvents.length}
-            note="CES / MWC / IFA"
+            note="Visible event sources"
           />
 
           <DashboardCard
             title="Lead Stages"
             value={Object.keys(stageCounts).length}
-            note="Pipeline stages"
+            note="Visible pipeline stages"
           />
         </section>
 
         <section className="grid grid-cols-1 gap-6 xl:grid-cols-[1.2fr_0.8fr]">
           <div className="space-y-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-semibold">
-                    Lead Stage Distribution
-                  </h2>
+              <h2 className="text-lg font-semibold">
+                Lead Stage Distribution
+              </h2>
 
-                  <p className="mt-1 text-sm text-slate-500">
-                    Current CRM pipeline stages
-                  </p>
-                </div>
-              </div>
+              <p className="mt-1 text-sm text-slate-500">
+                Current CRM pipeline stages
+              </p>
 
               <div className="mt-6 space-y-4">
                 {Object.entries(stageCounts).map(([stage, count]) => (
@@ -197,7 +251,7 @@ export default async function CrmDashboardPage() {
                         style={{
                           width: `${Math.min(
                             100,
-                            (count / (leadCount || 1)) * 100 * 6,
+                            (count / (leadCount || 1)) * 100,
                           )}%`,
                         }}
                       />
@@ -208,29 +262,18 @@ export default async function CrmDashboardPage() {
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-semibold">
-                    Top Events
-                  </h2>
+              <h2 className="text-lg font-semibold">Top Events</h2>
 
-                  <p className="mt-1 text-sm text-slate-500">
-                    Most active exhibition sources
-                  </p>
-                </div>
-              </div>
+              <p className="mt-1 text-sm text-slate-500">
+                Most active exhibition sources
+              </p>
 
               <div className="mt-5 overflow-hidden rounded-xl border border-slate-200">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
-                      <th className="px-4 py-3 text-left">
-                        Event
-                      </th>
-
-                      <th className="px-4 py-3 text-left">
-                        Leads
-                      </th>
+                      <th className="px-4 py-3 text-left">Event</th>
+                      <th className="px-4 py-3 text-left">Leads</th>
                     </tr>
                   </thead>
 
@@ -254,166 +297,70 @@ export default async function CrmDashboardPage() {
 
           <div className="space-y-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-semibold">
-                    Recent Contacts
-                  </h2>
+              <h2 className="text-lg font-semibold">Recent Contacts</h2>
 
-                  <p className="mt-1 text-sm text-slate-500">
-                    Latest added contact records
-                  </p>
-                </div>
-              </div>
+              <p className="mt-1 text-sm text-slate-500">
+                Latest visible contact records
+              </p>
 
               <div className="mt-5 space-y-3">
-                {recentContacts?.map((contact) => (
-                  <div
-                    key={contact.id}
-                    className="rounded-xl border border-slate-200 p-4"
-                  >
-                    <p className="font-medium text-slate-900">
-                      {contact.contact_name || '-'}
-                    </p>
-
-                    <p className="mt-1 text-sm text-slate-500">
-                      {contact.company?.[0]?.company_name || '-'}
-                    </p>
-
-                    <p className="mt-2 text-sm text-slate-600">
-                      {contact.email || '-'}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-blue-200 bg-white p-6 shadow-sm">
-              <div>
-                <h2 className="text-lg font-semibold text-blue-700">
-                  Today&apos;s Follow-ups
-                </h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  Leads scheduled for today
-                </p>
-              </div>
-
-              <div className="mt-5 space-y-3">
-                {todayFollowups?.length ? (
-                  todayFollowups.map((lead) => (
-                    <Link
-                      key={lead.lead_id}
-                      href={`/inside/crm/leads/${lead.lead_id}`}
-                      className="block rounded-xl border border-blue-200 p-4 transition hover:bg-blue-50"
+                {recentContacts.length ? (
+                  recentContacts.map((contact) => (
+                    <div
+                      key={contact.id}
+                      className="rounded-xl border border-slate-200 p-4"
                     >
                       <p className="font-medium text-slate-900">
-                        {lead.company_name || '-'}
+                        {contact.contact_name || '-'}
                       </p>
 
-                      <div className="mt-2 flex items-center justify-between text-sm">
-                        <span className="text-slate-500">
-                          {lead.owner || '-'}
-                        </span>
+                      <p className="mt-1 text-sm text-slate-500">
+                        {contact.company?.[0]?.company_name || '-'}
+                      </p>
 
-                        <span className="rounded-full bg-blue-50 px-3 py-1 text-xs text-blue-700">
-                          {lead.next_followup_date || '-'}
-                        </span>
-                      </div>
-                    </Link>
+                      <p className="mt-2 text-sm text-slate-600">
+                        {contact.email || '-'}
+                      </p>
+                    </div>
                   ))
                 ) : (
                   <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-                    No follow-ups today
+                    No visible contacts
                   </div>
                 )}
               </div>
             </div>
+
+            <FollowupCard
+              title="Today&apos;s Follow-ups"
+              description="Leads scheduled for today"
+              leads={todayFollowups}
+              border="border-blue-200"
+              hover="hover:bg-blue-50"
+              badge="bg-blue-50 text-blue-700"
+            />
+
+            <FollowupCard
+              title="Upcoming Follow-ups"
+              description="Scheduled sales follow-ups"
+              leads={upcomingFollowups}
+              border="border-slate-200"
+              hover="hover:bg-slate-50"
+              badge="bg-blue-50 text-blue-700"
+            />
+
+            <FollowupCard
+              title="Overdue Follow-ups"
+              description="Leads requiring immediate attention"
+              leads={overdueFollowups}
+              border="border-red-200"
+              hover="hover:bg-red-50"
+              badge="bg-red-50 text-red-700"
+              titleClassName="text-red-600"
+            />
 
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-lg font-semibold">
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div>
-                <h2 className="text-lg font-semibold">Upcoming Follow-ups</h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  Scheduled sales follow-ups
-                </p>
-              </div>
-
-              <div className="mt-5 space-y-3">
-                {upcomingFollowups?.length ? (
-                  upcomingFollowups.map((lead) => (
-                    <Link
-                      key={lead.lead_id}
-                      href={`/inside/crm/leads/${lead.lead_id}`}
-                      className="block rounded-xl border border-slate-200 p-4 transition hover:bg-slate-50"
-                    >
-                      <p className="font-medium text-slate-900">
-                        {lead.company_name || '-'}
-                      </p>
-
-                      <div className="mt-2 flex items-center justify-between text-sm">
-                        <span className="text-slate-500">
-                          {lead.owner || '-'}
-                        </span>
-
-                        <span className="rounded-full bg-blue-50 px-3 py-1 text-xs text-blue-700">
-                          {lead.next_followup_date || '-'}
-                        </span>
-                      </div>
-                    </Link>
-                  ))
-                ) : (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-                    No scheduled follow-ups
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-red-200 bg-white p-6 shadow-sm">
-              <div>
-                <h2 className="text-lg font-semibold text-red-600">
-                  Overdue Follow-ups
-                </h2>
-
-                <p className="mt-1 text-sm text-slate-500">
-                  Leads requiring immediate attention
-                </p>
-              </div>
-
-              <div className="mt-5 space-y-3">
-                {overdueFollowups?.length ? (
-                  overdueFollowups.map((lead) => (
-                    <Link
-                      key={lead.lead_id}
-                      href={`/inside/crm/leads/${lead.lead_id}`}
-                      className="block rounded-xl border border-red-200 p-4 transition hover:bg-red-50"
-                    >
-                      <p className="font-medium text-slate-900">
-                        {lead.company_name || '-'}
-                      </p>
-
-                      <div className="mt-2 flex items-center justify-between text-sm">
-                        <span className="text-slate-500">
-                          {lead.owner || '-'}
-                        </span>
-
-                        <span className="rounded-full bg-red-50 px-3 py-1 text-xs text-red-700">
-                          {lead.next_followup_date || '-'}
-                        </span>
-                      </div>
-                    </Link>
-                  ))
-                ) : (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-                    No overdue follow-ups
-                  </div>
-                )}
-              </div>
-            </div>
-
-                Quick Navigation
-              </h2>
+              <h2 className="text-lg font-semibold">Quick Navigation</h2>
 
               <div className="mt-5 grid grid-cols-1 gap-3">
                 <Link
@@ -453,13 +400,67 @@ function DashboardCard({
         {title}
       </p>
 
-      <p className="mt-3 text-3xl font-semibold">
-        {value}
-      </p>
+      <p className="mt-3 text-3xl font-semibold">{value}</p>
 
-      <p className="mt-1 text-xs text-slate-500">
-        {note}
-      </p>
+      <p className="mt-1 text-xs text-slate-500">{note}</p>
+    </div>
+  )
+}
+
+function FollowupCard({
+  title,
+  description,
+  leads,
+  border,
+  hover,
+  badge,
+  titleClassName = '',
+}: {
+  title: string
+  description: string
+  leads: any[]
+  border: string
+  hover: string
+  badge: string
+  titleClassName?: string
+}) {
+  return (
+    <div className={`rounded-2xl border ${border} bg-white p-6 shadow-sm`}>
+      <h2 className={`text-lg font-semibold ${titleClassName}`}>
+        {title}
+      </h2>
+
+      <p className="mt-1 text-sm text-slate-500">{description}</p>
+
+      <div className="mt-5 space-y-3">
+        {leads.length ? (
+          leads.map((lead) => (
+            <Link
+              key={lead.lead_id}
+              href={`/inside/crm/leads/${lead.lead_id}`}
+              className={`block rounded-xl border ${border} p-4 transition ${hover}`}
+            >
+              <p className="font-medium text-slate-900">
+                {lead.company_name || '-'}
+              </p>
+
+              <div className="mt-2 flex items-center justify-between text-sm">
+                <span className="text-slate-500">
+                  {lead.owner || '-'}
+                </span>
+
+                <span className={`rounded-full px-3 py-1 text-xs ${badge}`}>
+                  {lead.next_followup_date || '-'}
+                </span>
+              </div>
+            </Link>
+          ))
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
+            No records
+          </div>
+        )}
+      </div>
     </div>
   )
 }

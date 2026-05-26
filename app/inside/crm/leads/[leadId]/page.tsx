@@ -1,6 +1,7 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -145,6 +146,18 @@ async function addActivity(formData: FormData) {
 export default async function LeadDetailPage({ params }: PageProps) {
   const { leadId } = await params
 
+    const authSupabase = await createClient()
+
+  const {
+    data: { user },
+  } = await authSupabase.auth.getUser()
+
+  const { data: appUser } = await authSupabase
+    .from('app_users')
+    .select('full_name, role')
+    .eq('id', user?.id)
+    .single()
+
   const { data: lead, error } = await supabase
     .from('crm_lead_view')
     .select('*')
@@ -155,6 +168,35 @@ export default async function LeadDetailPage({ params }: PageProps) {
     return (
       <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-900">
         <h1 className="text-2xl font-semibold text-red-600">Lead Not Found</h1>
+      </main>
+    )
+  }
+
+    const canViewLead =
+    appUser?.role === 'admin' ||
+    (appUser?.role === 'sales' && lead.owner === appUser.full_name) ||
+    (appUser?.role === 'intern' &&
+      ['raw', 'qualified'].includes(lead.lead_stage || ''))
+
+  if (!canViewLead) {
+    return (
+      <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-900">
+        <div className="rounded-2xl border border-red-200 bg-white p-6 shadow-sm">
+          <h1 className="text-2xl font-semibold text-red-600">
+            Access Denied
+          </h1>
+
+          <p className="mt-3 text-sm text-slate-600">
+            You do not have permission to view this lead.
+          </p>
+
+          <a
+            href="/inside/crm/leads"
+            className="mt-5 inline-flex rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white"
+          >
+            Back to Leads
+          </a>
+        </div>
       </main>
     )
   }

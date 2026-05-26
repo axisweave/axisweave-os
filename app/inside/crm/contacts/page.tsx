@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,6 +18,40 @@ export default async function ContactsPage({
 
   const search = params.search || ''
   const primary = params.primary || ''
+
+  const authSupabase = await createClient()
+
+  const {
+    data: { user },
+  } = await authSupabase.auth.getUser()
+
+  const { data: appUser } = await authSupabase
+    .from('app_users')
+    .select('full_name, role')
+    .eq('id', user?.id)
+    .single()
+
+  let visibleLeadQuery = supabase
+    .from('crm_lead_view')
+    .select('company_id, lead_stage, owner')
+
+  if (appUser?.role === 'sales') {
+    visibleLeadQuery = visibleLeadQuery.eq('owner', appUser.full_name)
+  }
+
+  if (appUser?.role === 'intern') {
+    visibleLeadQuery = visibleLeadQuery.in('lead_stage', ['raw', 'qualified'])
+  }
+
+  const { data: visibleLeadRows } = await visibleLeadQuery
+
+  const visibleCompanyIds = Array.from(
+    new Set(
+      visibleLeadRows
+        ?.map((row) => row.company_id)
+        .filter(Boolean),
+    ),
+  )
 
   let query = supabase
     .from('crm_contacts')
@@ -37,6 +72,14 @@ export default async function ContactsPage({
     `)
     .order('created_at', { ascending: false })
     .limit(200)
+
+  if (appUser?.role !== 'admin') {
+    if (visibleCompanyIds.length === 0) {
+      query = query.eq('company_id', -1)
+    } else {
+      query = query.in('company_id', visibleCompanyIds)
+    }
+  }
 
   if (search) {
     query = query.or(`
@@ -89,6 +132,11 @@ export default async function ContactsPage({
 
             <p className="mt-2 text-sm text-slate-600">
               Global contact intelligence database.
+            </p>
+
+            <p className="mt-2 text-xs text-slate-500">
+              Current user: {appUser?.full_name || user?.email || 'User'} ·{' '}
+              {appUser?.role || 'user'}
             </p>
           </div>
 
@@ -238,11 +286,11 @@ export default async function ContactsPage({
 
                     <td className="px-5 py-3">
                       <Link
-  href={`/inside/crm/leads/${contact.company_id}`}
-  className="font-medium text-slate-900 hover:text-blue-600 hover:underline"
->
-  {contact.company?.[0]?.company_name || '-'}
-</Link>
+                        href={`/inside/crm/leads/${contact.company_id}`}
+                        className="font-medium text-slate-900 hover:text-blue-600 hover:underline"
+                      >
+                        {contact.company?.[0]?.company_name || '-'}
+                      </Link>
 
                       <div className="mt-1 text-xs text-slate-500">
                         {contact.company?.[0]?.country || '-'}
