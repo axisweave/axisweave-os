@@ -6,9 +6,14 @@ export const dynamic = 'force-dynamic'
 interface PageProps {
   searchParams: Promise<{
     search?: string
-    event?: string
-    country?: string
-    page?: string
+event?: string
+country?: string
+qualification?: string
+stage?: string
+tier?: string
+owner?: string
+booth?: string
+page?: string
   }>
 }
 
@@ -29,29 +34,71 @@ export default async function LeadsPage({ searchParams }: PageProps) {
 
   const search = params.search || ''
   const event = params.event || ''
-  const country = params.country || ''
+const rawCountry = params.country || ''
+
+const COUNTRY_VALUE_ALIASES: Record<string, string> = {
+  China: "CHINA, PEOPLE'S REPUBLIC OF",
+  'United States': 'UNITED STATES',
+  'South Korea': 'KOREA, REPUBLIC OF',
+  'United Kingdom': 'UNITED KINGDOM',
+  'Hong Kong': 'HONG KONG, SAR CHINA',
+  Taiwan: 'TAIWAN, PROVINCE OF CHINA',
+}
+
+const country = COUNTRY_VALUE_ALIASES[rawCountry] || rawCountry
+  const qualification = params.qualification || ''
+const stage = params.stage || ''
+const tier = params.tier || ''
+const owner = params.owner || ''
+const booth = params.booth || ''
   const page = Math.max(1, Number(params.page || 1))
 const pageSize = 100
 const from = (page - 1) * pageSize
 const to = from + pageSize - 1
 
-  const { data: eventRows } = await supabase
-    .from('crm_lead_view')
-    .select('event_name')
-    .not('event_name', 'is', null)
+const { data: eventRows } = await supabase
+  .from('crm_event_lead_summary')
+  .select('event_name')
+  .not('event_name', 'is', null)
+  .order('event_name')
 
-  const { data: countryRows } = await supabase
-    .from('crm_lead_view')
-    .select('company_country')
-    .not('company_country', 'is', null)
+const { data: countryRows } = await supabase
+  .from('crm_lead_view')
+  .select('company_country')
+  .not('company_country', 'is', null)
+  .range(0, 10000)
 
   const events = Array.from(
-    new Set(eventRows?.map((row) => row.event_name).filter(Boolean)),
-  ).sort()
+  new Set(
+    (eventRows || [])
+      .map((row: { event_name: string | null }) => row.event_name)
+      .filter((item): item is string => Boolean(item)),
+  ),
+).sort()
 
-  const countries = Array.from(
-    new Set(countryRows?.map((row) => row.company_country).filter(Boolean)),
-  ).sort()
+const COUNTRY_LABELS: Record<string, string> = {
+
+  "CHINA, PEOPLE'S REPUBLIC OF": "China",
+
+  "UNITED STATES": "United States",
+
+  "KOREA, REPUBLIC OF": "South Korea",
+
+  "UNITED KINGDOM": "United Kingdom",
+
+  "HONG KONG, SAR CHINA": "Hong Kong",
+
+  "TAIWAN, PROVINCE OF CHINA": "Taiwan",
+
+}
+
+const countries = Array.from(
+  new Set(
+    (countryRows || [])
+      .map((row: { company_country: string | null }) => row.company_country)
+      .filter((item): item is string => Boolean(item)),
+  ),
+).sort()
 
   let query = supabase
   .from('crm_lead_view')
@@ -60,6 +107,7 @@ const to = from + pageSize - 1
       lead_id,
       company_name,
       website,
+      logo_url,
       event_name,
       venue_name,
       company_country,
@@ -68,10 +116,16 @@ const to = from + pageSize - 1
       lead_score,
       lead_tier,
       lead_status,
+      lead_stage,
+      qualification_status,
+      interest_status,
+      next_followup_date,
+      owner,
       priority_level
     `,
     { count: 'exact' },
   )
+
   .order('lead_score', { ascending: false })
 
   if (search) {
@@ -85,14 +139,37 @@ const to = from + pageSize - 1
   if (country) {
     query = query.eq('company_country', country)
   }
+   if (qualification) {
+  query = query.eq('qualification_status', qualification)
+}
+
+if (stage) {
+  query = query.eq('lead_stage', stage)
+}
+
+if (tier) {
+  query = query.eq('lead_tier', tier)
+}
+
+if (owner) {
+  query = query.eq('owner', owner)
+}
+
+if (booth) {
+  query = query.ilike('booth_number', `%${booth}%`)
+}
 
     if (appUser?.role === 'sales') {
     query = query.eq('owner', appUser.full_name)
   }
 
   if (appUser?.role === 'intern') {
-    query = query.in('lead_stage', ['raw', 'qualified'])
-  }
+  query = query.in('qualification_status', [
+    'imported_raw',
+    'reviewing',
+    'qualified',
+  ])
+}
 
   const { data: leads, error, count } = await query.range(from, to)
 
@@ -104,7 +181,11 @@ const buildPageHref = (targetPage: number) => {
   if (search) queryParams.set('search', search)
   if (event) queryParams.set('event', event)
   if (country) queryParams.set('country', country)
-
+    if (qualification) queryParams.set('qualification', qualification)
+if (stage) queryParams.set('stage', stage)
+if (tier) queryParams.set('tier', tier)
+if (owner) queryParams.set('owner', owner)
+if (booth) queryParams.set('booth', booth)
   queryParams.set('page', String(targetPage))
 
   return `/inside/crm/leads?${queryParams.toString()}`
@@ -121,7 +202,7 @@ const buildPageHref = (targetPage: number) => {
     )
   }
 
-  const totalLeads = leads?.length ?? 0
+  const totalLeads = count ?? 0
   const contactsCount =
     leads?.reduce((sum, lead) => sum + Number(lead.contact_count ?? 0), 0) ?? 0
   const eventCount = new Set(leads?.map((lead) => lead.event_name)).size
@@ -166,7 +247,7 @@ const buildPageHref = (targetPage: number) => {
             </p>
             <p className="mt-3 text-3xl font-semibold">{contactsCount}</p>
             <p className="mt-1 text-xs text-slate-500">
-              Known contacts in result
+              Contacts on this page
             </p>
           </div>
 
@@ -175,15 +256,15 @@ const buildPageHref = (targetPage: number) => {
               Events
             </p>
             <p className="mt-3 text-3xl font-semibold">{eventCount}</p>
-            <p className="mt-1 text-xs text-slate-500">Current result</p>
+            <p className="mt-1 text-xs text-slate-500">Events on this page</p>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-xs uppercase tracking-[0.2em] text-slate-500">
-              Countries
+              Countries on this page
             </p>
             <p className="mt-3 text-3xl font-semibold">{countryCount}</p>
-            <p className="mt-1 text-xs text-slate-500">Current result</p>
+            <p className="mt-1 text-xs text-slate-500">Countries on this page</p>
           </div>
         </section>
 
@@ -216,12 +297,66 @@ const buildPageHref = (targetPage: number) => {
           >
             <option value="">All Countries</option>
             {countries.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
+  <option key={item} value={item}>
+    {COUNTRY_LABELS[item] || item}
+  </option>
+))}
           </select>
+          <input
+  name="booth"
+  defaultValue={booth}
+  placeholder="Search booth..."
+  className="w-[180px] rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500"
+/>
 
+<select
+  name="qualification"
+  defaultValue={qualification}
+  className="w-[220px] rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500"
+>
+  <option value="">All Qualification</option>
+  <option value="imported_raw">imported_raw</option>
+  <option value="reviewing">reviewing</option>
+  <option value="qualified">qualified</option>
+  <option value="rejected">rejected</option>
+  <option value="duplicate">duplicate</option>
+  <option value="partner">partner</option>
+</select>
+
+<select
+  name="stage"
+  defaultValue={stage}
+  className="w-[200px] rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500"
+>
+  <option value="">All Stage</option>
+  <option value="not_contacted">not_contacted</option>
+  <option value="contacted">contacted</option>
+  <option value="meeting">meeting</option>
+  <option value="proposal">proposal</option>
+  <option value="negotiation">negotiation</option>
+  <option value="won">won</option>
+  <option value="lost">lost</option>
+</select>
+
+<select
+  name="tier"
+  defaultValue={tier}
+  className="w-[160px] rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500"
+>
+  <option value="">All Tier</option>
+  <option value="A1">A1</option>
+  <option value="A">A</option>
+  <option value="B">B</option>
+  <option value="B1">B1</option>
+  <option value="C">C</option>
+</select>
+
+<input
+  name="owner"
+  defaultValue={owner}
+  placeholder="Owner..."
+  className="w-[180px] rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500"
+/>
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
@@ -262,26 +397,48 @@ const buildPageHref = (targetPage: number) => {
                   <th className="px-5 py-3 text-left">Score</th>
                   <th className="px-5 py-3 text-left">Tier</th>
                   <th className="px-5 py-3 text-left">Status</th>
+                  <th className="px-5 py-3 text-left">Qualification</th>
+<th className="px-5 py-3 text-left">Stage</th>
+<th className="px-5 py-3 text-left">Interest</th>
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-200">
                 {leads?.map((lead) => (
                   <tr key={lead.lead_id} className="transition hover:bg-slate-50">
-                    <td className="px-5 py-3">
-                      <Link
-                        href={`/inside/crm/leads/${lead.lead_id}`}
-                        className="font-medium text-slate-900 transition hover:text-blue-600 hover:underline"
-                      >
-                        {lead.company_name || '-'}
-                      </Link>
+<td className="px-5 py-3">
+  <div className="flex items-center gap-3">
+    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+      {lead.logo_url ? (
+        <img
+          src={lead.logo_url}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-contain p-1"
+        />
+      ) : (
+        <span className="text-xs font-semibold text-slate-500">
+          {lead.company_name?.charAt(0) || '?'}
+        </span>
+      )}
+    </div>
 
-                      {lead.website ? (
-                        <div className="mt-1 truncate text-xs text-slate-500">
-                          {lead.website}
-                        </div>
-                      ) : null}
-                    </td>
+    <div className="min-w-0">
+      <Link
+        href={`/inside/crm/leads/${lead.lead_id}`}
+        className="font-medium text-slate-900 transition hover:text-blue-600 hover:underline"
+      >
+        {lead.company_name || '-'}
+      </Link>
+
+      {lead.website ? (
+        <div className="mt-1 truncate text-xs text-slate-500">
+          {lead.website}
+        </div>
+      ) : null}
+    </div>
+  </div>
+</td>
 
                     <td className="px-5 py-3 text-slate-700">
                       {lead.event_name || '-'}
@@ -320,6 +477,17 @@ const buildPageHref = (targetPage: number) => {
                         {lead.lead_status || lead.priority_level || '-'}
                       </span>
                     </td>
+                    <td className="px-5 py-3">
+  {lead.qualification_status || '-'}
+</td>
+
+<td className="px-5 py-3">
+  {lead.lead_stage || '-'}
+</td>
+
+<td className="px-5 py-3">
+  {lead.interest_status || '-'}
+</td>
                   </tr>
                 ))}
               </tbody>
@@ -335,6 +503,11 @@ const buildPageHref = (targetPage: number) => {
       <input type="hidden" name="search" value={search} />
       <input type="hidden" name="event" value={event} />
       <input type="hidden" name="country" value={country} />
+      <input type="hidden" name="qualification" value={qualification} />
+<input type="hidden" name="stage" value={stage} />
+<input type="hidden" name="tier" value={tier} />
+<input type="hidden" name="owner" value={owner} />
+<input type="hidden" name="booth" value={booth} />
 
       <span className="text-slate-500">Go to</span>
 

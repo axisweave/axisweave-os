@@ -1,6 +1,7 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import Link from 'next/link'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,16 +13,47 @@ interface PageProps {
 
 async function updateLead(formData: FormData) {
   'use server'
-  const supabase = await createClient()
 
+  const supabase = await createClient()
   const leadId = String(formData.get('lead_id') || '')
-  const leadStage = String(formData.get('lead_stage') || 'raw')
+
+  if (!leadId || Number.isNaN(Number(leadId))) {
+    throw new Error('Invalid lead ID')
+  }
+
+  const leadStage = String(formData.get('lead_stage') || 'not_contacted')
   const leadTier = String(formData.get('lead_tier') || 'B1')
   const nextAction = String(formData.get('next_action') || '')
   const notes = String(formData.get('notes') || '')
   const owner = String(formData.get('owner') || '')
   const nextFollowupDate = String(formData.get('next_followup_date') || '')
-  const followupStatus = String(formData.get('followup_status') || 'pending')
+  const rawFollowupStatus = String(formData.get('followup_status') || 'pending')
+  const interestStatus = String(formData.get('interest_status') || 'unknown')
+  const qualificationStatus = String(
+    formData.get('qualification_status') || 'imported_raw'
+  )
+  const closedReason = String(formData.get('closed_reason') || '').trim()
+  const closedReasonNote = String(
+    formData.get('closed_reason_note') || ''
+  ).trim()
+
+ const leadStatusMap: Record<string, string> = {
+  raw: 'raw_data',
+  not_contacted: 'raw_data',
+  contacted: 'outreach_sent',
+  meeting: 'meeting_scheduled',
+  proposal: 'proposal_sent',
+  negotiation: 'negotiation',
+  won: 'won',
+  lost: 'lost',
+}
+
+const leadStatus = leadStatusMap[leadStage] || 'raw_data'
+  const followupStatus = leadStage === 'lost' ? 'done' : rawFollowupStatus
+
+  if (leadStage === 'lost' && !closedReason) {
+    throw new Error('Closed reason is required when lead stage is lost')
+  }
 
   const { error } = await supabase
     .from('crm_leads')
@@ -33,6 +65,11 @@ async function updateLead(formData: FormData) {
       owner,
       next_followup_date: nextFollowupDate || null,
       followup_status: followupStatus,
+      interest_status: interestStatus,
+      qualification_status: qualificationStatus,
+      lead_status: leadStatus,
+      closed_reason: leadStage === 'lost' ? closedReason : null,
+      closed_reason_note: leadStage === 'lost' ? closedReasonNote : null,
       updated_at: new Date().toISOString(),
     })
     .eq('id', Number(leadId))
@@ -45,7 +82,9 @@ async function updateLead(formData: FormData) {
     lead_id: Number(leadId),
     activity_type: 'lead_updated',
     activity_title: 'Lead updated',
-    activity_body: `Stage: ${leadStage}, Priority: ${leadTier}, Follow-up: ${
+    activity_body: `Qualification: ${qualificationStatus}, Stage: ${leadStage}, Lead Status: ${leadStatus}, Closed Reason: ${
+      closedReason || 'none'
+    }, Interest: ${interestStatus}, Priority: ${leadTier}, Follow-up: ${
       nextFollowupDate || 'none'
     }`,
     actor: owner || 'Unknown',
@@ -57,6 +96,7 @@ async function updateLead(formData: FormData) {
 
 async function addContact(formData: FormData) {
   'use server'
+
   const supabase = await createClient()
 
   const leadId = String(formData.get('lead_id') || '')
@@ -113,6 +153,7 @@ async function addContact(formData: FormData) {
 
 async function addActivity(formData: FormData) {
   'use server'
+
   const supabase = await createClient()
 
   const leadId = Number(formData.get('lead_id'))
@@ -144,11 +185,9 @@ async function addActivity(formData: FormData) {
   redirect(`/inside/crm/leads/${leadId}`)
 }
 
-
 export default async function LeadDetailPage({ params }: PageProps) {
   const { leadId } = await params
-
-    const supabase = await createClient()
+  const supabase = await createClient()
 
   const {
     data: { user },
@@ -169,16 +208,20 @@ export default async function LeadDetailPage({ params }: PageProps) {
   if (error || !lead) {
     return (
       <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-900">
-        <h1 className="text-2xl font-semibold text-red-600">Lead Not Found</h1>
+        <h1 className="text-2xl font-semibold text-red-600">
+          Lead Not Found
+        </h1>
       </main>
     )
   }
 
-    const canViewLead =
+  const canViewLead =
     appUser?.role === 'admin' ||
     (appUser?.role === 'sales' && lead.owner === appUser.full_name) ||
     (appUser?.role === 'intern' &&
-      ['raw', 'qualified'].includes(lead.lead_stage || ''))
+      ['imported_raw', 'reviewing', 'qualified'].includes(
+        lead.qualification_status || ''
+      ))
 
   if (!canViewLead) {
     return (
@@ -220,38 +263,58 @@ export default async function LeadDetailPage({ params }: PageProps) {
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-slate-900">
       <div className="mx-auto max-w-[1600px] px-6 py-8">
-        <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-start justify-between gap-6">
-            <div>
-              <p className="text-xs uppercase tracking-[0.3em] text-blue-600">
-                AXISWEAVE OS
-              </p>
 
-              <h1 className="mt-2 text-3xl font-semibold tracking-tight">
-                {lead.company_name}
-              </h1>
+<section className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+  <div className="flex items-start justify-between gap-6">
+    <div>
+      <p className="text-xs uppercase tracking-[0.3em] text-blue-600">
+        AXISWEAVE OS
+      </p>
 
-              <div className="mt-3 flex flex-wrap items-center gap-3">
-                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
-                  {lead.event_name}
-                </span>
+      {lead.logo_url ? (
+        <img
+          src={lead.logo_url}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="mt-4 max-h-[38px] max-w-[220px] object-contain"
+        />
+      ) : null}
 
-                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
-                  {lead.company_country || 'Unknown Country'}
-                </span>
+<div className="mt-2 flex items-center gap-3">
+  <h1 className="text-3xl font-semibold tracking-tight">
+    {lead.company_name}
+  </h1>
 
-                <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700">
-                  Booth {lead.booth_number || '-'}
-                </span>
-              </div>
-            </div>
+  <Link
+    href={`/inside/crm/companies/${lead.company_id}`}
+    className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+  >
+    View Company Profile
+  </Link>
+</div>
 
-            <div className="text-right">
-              <p className="text-xs text-slate-500">Lead ID</p>
-              <p className="mt-1 text-lg font-semibold">#{lead.lead_id}</p>
-            </div>
-          </div>
-        </section>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+          {lead.event_name}
+        </span>
+
+        <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+          {lead.company_country || 'Unknown Country'}
+        </span>
+
+        <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700">
+          Booth {lead.booth_number || '-'}
+        </span>
+      </div>
+    </div>
+
+    <div className="text-right">
+      <p className="text-xs text-slate-500">Lead ID</p>
+      <p className="mt-1 text-lg font-semibold">#{lead.lead_id}</p>
+    </div>
+  </div>
+</section>
+        
 
         <section className="grid grid-cols-1 gap-6 2xl:grid-cols-[2fr_1fr]">
           <div className="space-y-6">
@@ -261,10 +324,24 @@ export default async function LeadDetailPage({ params }: PageProps) {
                 <Info label="Website" value={lead.website} />
                 <Info label="Country" value={lead.company_country} />
                 <Info label="Lead Score" value={lead.lead_score} highlight />
+                <Info
+                  label="Qualification Status"
+                  value={lead.qualification_status}
+                />
+                <Info label="Lead Stage" value={lead.lead_stage} />
+                <Info label="Interest Status" value={lead.interest_status} />
                 <Info label="Lead Status" value={lead.lead_status} />
+                <Info label="Closed Reason" value={lead.closed_reason} />
+                <Info label="Priority" value={lead.lead_tier} />
                 <Info label="Owner" value={lead.owner} />
-                <Info label="Next Follow-up" value={lead.next_followup_date} />
-                <Info label="Follow-up Status" value={lead.followup_status} />
+                <Info
+                  label="Next Follow-up"
+                  value={lead.next_followup_date}
+                />
+                <Info
+                  label="Follow-up Status"
+                  value={lead.followup_status}
+                />
               </div>
             </Card>
 
@@ -289,10 +366,14 @@ export default async function LeadDetailPage({ params }: PageProps) {
                     >
                       <div className="flex items-start justify-between gap-4">
                         <div>
-                          <p className="font-medium">{contact.contact_name}</p>
+                          <p className="font-medium">
+                            {contact.contact_name}
+                          </p>
+
                           <p className="mt-1 text-sm text-slate-500">
                             {contact.job_title || '-'}
                           </p>
+
                           <p className="mt-2 text-sm text-slate-600">
                             {contact.email ||
                               contact.phone ||
@@ -320,7 +401,12 @@ export default async function LeadDetailPage({ params }: PageProps) {
                   className="rounded-xl border border-slate-200 bg-slate-50 p-4"
                 >
                   <input type="hidden" name="lead_id" value={lead.lead_id} />
-                  <input type="hidden" name="company_id" value={lead.company_id} />
+
+                  <input
+                    type="hidden"
+                    name="company_id"
+                    value={lead.company_id}
+                  />
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <input
@@ -387,14 +473,35 @@ export default async function LeadDetailPage({ params }: PageProps) {
               <h2 className="text-lg font-semibold">Sales Workspace</h2>
 
               <div className="mt-5 space-y-5">
-                <Field label="Lead Stage">
+                <Field
+                  label="Qualification Status"
+                  help="判断这条 lead 是否值得进入销售流程。imported_raw=刚导入未判断；reviewing=正在审核；qualified=值得跟进；rejected=不适合作为客户；duplicate=重复；partner=合作方/媒体/协会/政府等非销售客户。"
+                >
+                  <select
+                    name="qualification_status"
+                    defaultValue={lead.qualification_status || 'imported_raw'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="imported_raw">imported_raw</option>
+                    <option value="reviewing">reviewing</option>
+                    <option value="qualified">qualified</option>
+                    <option value="rejected">rejected</option>
+                    <option value="duplicate">duplicate</option>
+                    <option value="partner">partner</option>
+                  </select>
+                </Field>
+
+                <Field
+                  label="Lead Stage"
+                  help="记录销售推进阶段。not_contacted=未联系；contacted=已首次触达；meeting=已沟通或约会；proposal=已进入方案/报价；negotiation=价格或合同谈判；won=成交；lost=丢单。"
+                >
                   <select
                     name="lead_stage"
-                    defaultValue={lead.lead_stage || 'raw'}
+                    defaultValue={lead.lead_stage || 'not_contacted'}
                     className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
                   >
                     <option value="raw">raw</option>
-                    <option value="qualified">qualified</option>
+                    <option value="not_contacted">not_contacted</option>
                     <option value="contacted">contacted</option>
                     <option value="meeting">meeting</option>
                     <option value="proposal">proposal</option>
@@ -404,7 +511,66 @@ export default async function LeadDetailPage({ params }: PageProps) {
                   </select>
                 </Field>
 
-                <Field label="Priority">
+                <Field
+                  label="Interest Status"
+                  help="记录客户反馈热度。unknown=未知；no_response=已联系但未回复；interested=有兴趣；evaluating=正在评估；urgent=近期有明确需求；not_interested=明确无兴趣。"
+                >
+                  <select
+                    name="interest_status"
+                    defaultValue={lead.interest_status || 'unknown'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="unknown">unknown</option>
+                    <option value="no_response">no_response</option>
+                    <option value="interested">interested</option>
+                    <option value="evaluating">evaluating</option>
+                    <option value="urgent">urgent</option>
+                    <option value="not_interested">not_interested</option>
+                  </select>
+                </Field>
+
+                <Field
+                  label="Closed Reason"
+                  help="当 Lead Stage 为 lost 时必选。用于结构化记录丢单或关闭原因。"
+                >
+                  <select
+                    name="closed_reason"
+                    defaultValue={lead.closed_reason || ''}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="">Select closed reason...</option>
+                    <option value="lost_to_competitor">
+                      lost_to_competitor
+                    </option>
+                    <option value="no_budget">no_budget</option>
+                    <option value="wrong_region">wrong_region</option>
+                    <option value="not_target_customer">
+                      not_target_customer
+                    </option>
+                    <option value="duplicate">duplicate</option>
+                    <option value="partner_not_client">
+                      partner_not_client
+                    </option>
+                    <option value="no_response_long_term">
+                      no_response_long_term
+                    </option>
+                    <option value="other">other</option>
+                  </select>
+                </Field>
+
+                <Field label="Closed Reason Note">
+                  <textarea
+                    name="closed_reason_note"
+                    defaultValue={lead.closed_reason_note || ''}
+                    placeholder="Optional notes for why this lead was closed..."
+                    className="mt-2 min-h-[90px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                  />
+                </Field>
+
+                <Field
+                  label="Priority"
+                  help="人工判断的跟进优先级。A1=最高优先级；A=重点客户；B=普通优先级；B1=低优先级观察；C=暂不重点跟进。"
+                >
                   <select
                     name="lead_tier"
                     defaultValue={lead.lead_tier || 'B1'}
@@ -436,7 +602,10 @@ export default async function LeadDetailPage({ params }: PageProps) {
                   />
                 </Field>
 
-                <Field label="Follow-up Status">
+                <Field
+                  label="Follow-up Status"
+                  help="当前跟进任务状态。pending=待安排；scheduled=已安排；done=已完成；overdue=已逾期。"
+                >
                   <select
                     name="followup_status"
                     defaultValue={lead.followup_status || 'pending'}
@@ -475,107 +644,105 @@ export default async function LeadDetailPage({ params }: PageProps) {
             </form>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-  <h2 className="text-lg font-semibold">
-    Manual Log Activity
-  </h2>
+              <h2 className="text-lg font-semibold">Manual Log Activity</h2>
 
-  <form
-    action={addActivity}
-    className="mt-5 space-y-4"
-  >
-    <input
-      type="hidden"
-      name="lead_id"
-      value={lead.lead_id}
-    />
+              <form action={addActivity} className="mt-5 space-y-4">
+                <input type="hidden" name="lead_id" value={lead.lead_id} />
 
-    <Field label="Activity Type">
-      <select
-        name="activity_type"
-        className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
-      >
-        <option value="note_added">note_added</option>
-        <option value="email_sent">email_sent</option>
-        <option value="meeting_created">meeting_created</option>
-        <option value="proposal_sent">proposal_sent</option>
-        <option value="followup_done">followup_done</option>
-        <option value="status_changed">status_changed</option>
-      </select>
-    </Field>
+                <Field label="Activity Type">
+                  <select
+                    name="activity_type"
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+                  >
+                    <option value="note_added">note_added</option>
+                    <option value="email_sent">email_sent</option>
+                    <option value="meeting_created">meeting_created</option>
+                    <option value="proposal_sent">proposal_sent</option>
+                    <option value="followup_done">followup_done</option>
+                    <option value="status_changed">status_changed</option>
+                  </select>
+                </Field>
 
-    <Field label="Title">
-      <input
-        name="activity_title"
-        placeholder="Activity title..."
-        className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
-      />
-    </Field>
+                <Field label="Title">
+                  <input
+                    name="activity_title"
+                    placeholder="Activity title..."
+                    className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                  />
+                </Field>
 
-    <Field label="Description">
-      <textarea
-        name="activity_body"
-        placeholder="What happened?"
-        className="mt-2 min-h-[120px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
-      />
-    </Field>
+                <Field label="Description">
+                  <textarea
+                    name="activity_body"
+                    placeholder="What happened?"
+                    className="mt-2 min-h-[120px] w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                  />
+                </Field>
 
-    <Field label="Actor">
-      <input
-        name="actor"
-        defaultValue={lead.owner || 'Aria'}
-        className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
-      />
-    </Field>
+                <Field label="Actor">
+                  <input
+                    name="actor"
+                    defaultValue={lead.owner || 'Aria'}
+                    className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
+                  />
+                </Field>
 
-    <button
-      type="submit"
-      className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white hover:bg-slate-800"
-    >
-      Log Activity
-    </button>
-  </form>
-</div>
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  Log Activity
+                </button>
+              </form>
+            </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
               <h2 className="text-lg font-semibold">Activity Timeline</h2>
 
               <div className="mt-5 space-y-3">
                 {activities?.length ? (
-                  activities.map((activity) => (
-                    <div
-  key={activity.id}
-  className={`rounded-xl border p-4 ${getActivityStyle(activity.activity_type).border}`}
->
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-2">
-  <span>{getActivityStyle(activity.activity_type).icon}</span>
-  <p className="font-medium text-slate-900">
-    {activity.activity_title ||
-      getActivityStyle(activity.activity_type).label}
-  </p>
-  <span
-    className={`rounded-full px-2 py-1 text-[11px] ${getActivityStyle(activity.activity_type).badge}`}
-  >
-    {getActivityStyle(activity.activity_type).label}
-  </span>
-</div>
+                  activities.map((activity) => {
+                    const activityStyle = getActivityStyle(
+                      activity.activity_type
+                    )
 
-                        <span className="text-xs text-slate-400">
-                          {activity.created_at
-                            ? new Date(activity.created_at).toLocaleString()
-                            : ''}
-                        </span>
+                    return (
+                      <div
+                        key={activity.id}
+                        className={`rounded-xl border p-4 ${activityStyle.border}`}
+                      >
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-2">
+                            <span>{activityStyle.icon}</span>
+
+                            <p className="font-medium text-slate-900">
+                              {activity.activity_title || activityStyle.label}
+                            </p>
+
+                            <span
+                              className={`rounded-full px-2 py-1 text-[11px] ${activityStyle.badge}`}
+                            >
+                              {activityStyle.label}
+                            </span>
+                          </div>
+
+                          <span className="text-xs text-slate-400">
+                            {activity.created_at
+                              ? new Date(activity.created_at).toLocaleString()
+                              : ''}
+                          </span>
+                        </div>
+
+                        <p className="mt-2 text-sm text-slate-600">
+                          {activity.activity_body || '-'}
+                        </p>
+
+                        <p className="mt-2 text-xs text-slate-400">
+                          Actor: {activity.actor || '-'}
+                        </p>
                       </div>
-
-                      <p className="mt-2 text-sm text-slate-600">
-                        {activity.activity_body || '-'}
-                      </p>
-
-                      <p className="mt-2 text-xs text-slate-400">
-                        Actor: {activity.actor || '-'}
-                      </p>
-                    </div>
-                  ))
+                    )
+                  })
                 ) : (
                   <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
                     No activity yet
@@ -616,8 +783,15 @@ function Info({
 }) {
   return (
     <div>
-      <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
-      <p className={`mt-1 ${highlight ? 'font-semibold text-emerald-600' : ''}`}>
+      <p className="text-xs uppercase tracking-wide text-slate-500">
+        {label}
+      </p>
+
+      <p
+        className={`mt-1 ${
+          highlight ? 'font-semibold text-emerald-600' : ''
+        }`}
+      >
         {value ? String(value) : '-'}
       </p>
     </div>
@@ -626,14 +800,33 @@ function Info({
 
 function Field({
   label,
+  help,
   children,
 }: {
   label: string
+  help?: string
   children: React.ReactNode
 }) {
   return (
     <div>
-      <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
+      <div className="flex items-center gap-2">
+        <p className="text-xs uppercase tracking-wide text-slate-500">
+          {label}
+        </p>
+
+        {help ? (
+          <details className="group relative">
+            <summary className="flex h-4 w-4 cursor-pointer list-none items-center justify-center rounded-full border border-slate-300 text-[10px] text-slate-400 hover:border-slate-400 hover:text-slate-600 group-open:bg-slate-50 group-open:text-slate-700">
+              i
+            </summary>
+
+            <div className="absolute left-6 top-1/2 z-30 w-72 -translate-y-1/2 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-5 text-slate-600 shadow-xl group-open:block">
+              {help}
+            </div>
+          </details>
+        ) : null}
+      </div>
+
       {children}
     </div>
   )

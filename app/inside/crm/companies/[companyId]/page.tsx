@@ -63,73 +63,71 @@ export default async function CompanyDetailPage({ params }: PageProps) {
       </Link>
 
       {/* SECTION 1: HEADER AREA - 客户身份层 */}
-      <section className="mt-6 rounded-3xl border border-slate-200 bg-slate-50/50 p-6 shadow-sm">
+      <section className="mt-6 rounded-3xl border border-slate-200 bg-slate-50/50 px-8 py-8 shadow-sm">
         <div className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
-          
-          {/* items-start 防止图片在垂直方向被强行拉伸 */}
-          <div className="flex gap-6 items-start">
-            
-            {/* 彻底洗白：不再强制包裹 w-20/w-32 的白色圆角胶囊盒子，背景透明，让图片自由舒展 */}
-            <div className="flex h-12 shrink-0 items-center justify-start">
-              {company.logo_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={company.logo_url}
-                  alt={`${company.company_name} logo`}
-                  className="h-10 w-auto object-contain filter grayscale"
-                />
-              ) : (
-                /* 当无 Logo 时降级展现的优雅正方形字符块 */
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 bg-white shadow-sm">
-                  <span className="text-sm font-bold text-slate-400">
-                    {company.company_name?.slice(0, 2).toUpperCase()}
-                  </span>
-                </div>
-              )}
-            </div>
+                    
+<div className="flex gap-8 items-start">
+  {/* Logo Area */}
+  <div className="flex min-h-[72px] min-w-[180px] items-center">
+    {company.logo_url ? (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={company.logo_url}
+        alt={`${company.company_name} logo`}
+        className="max-h-[72px] w-auto object-contain"
+      />
+    ) : (
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <span className="text-lg font-bold text-slate-400">
+          {company.company_name?.slice(0, 2).toUpperCase()}
+        </span>
+      </div>
+    )}
+  </div>
 
-            {/* 右侧公司基本名字情报 */}
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-slate-400">
-                Company Account
-              </p>
-              <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-                {company.company_name}
-              </h1>
+  {/* Company Identity */}
+  <div className="space-y-1">
+    <p className="text-xs font-semibold uppercase tracking-[0.28em] text-slate-400">
+      Company Account
+    </p>
 
-              <div className="mt-2 flex flex-wrap gap-4 text-sm text-slate-500">
-                {company.website && (
-                  <a
-                    href={company.website}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-slate-900 font-medium transition-colors"
-                  >
-                    {getHostname(company.website)}
-                  </a>
-                )}
+    <h1 className="text-4xl font-bold tracking-tight text-slate-900">
+      {company.company_name}
+    </h1>
 
-                {company.linkedin_url && (
-                  <a
-                    href={company.linkedin_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-slate-900 font-medium transition-colors"
-                  >
-                    LinkedIn
-                  </a>
-                )}
+    <div className="mt-3 flex flex-wrap gap-4 text-sm text-slate-500">
+      {company.website && (
+        <a
+          href={company.website}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-slate-900 font-medium transition-colors"
+        >
+          {getHostname(company.website)}
+        </a>
+      )}
 
-                <span>
-                  📍 {[company.city, company.country].filter(Boolean).join(', ') ||
-                    'Location unknown'}
-                </span>
-              </div>
-            </div>
-          </div>
+      {company.linkedin_url && (
+        <a
+          href={company.linkedin_url}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-slate-900 font-medium transition-colors"
+        >
+          LinkedIn
+        </a>
+      )}
 
+      <span>
+        📍 {[company.city, company.country]
+          .filter(Boolean)
+          .join(', ') || 'Location unknown'}
+      </span>
+    </div>
+  </div>
+</div>
           {/* 分级与优先级卡片 */}
-          <div className="grid grid-cols-2 gap-3 text-sm min-w-[200px]">
+          <div className="grid grid-cols-2 gap-4 text-sm min-w-[260px]">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Tier
@@ -266,11 +264,14 @@ export default async function CompanyDetailPage({ params }: PageProps) {
                   <div key={lead.id} className="px-6 py-4 hover:bg-slate-50/40 transition">
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <div className="font-semibold text-slate-900">
-                          {lead.event_name
-                            ? `${lead.event_name} ${lead.event_year || ''}`
-                            : 'Untitled Lead'}
-                        </div>
+                        <Link
+  href={`/inside/crm/leads/${lead.id}`}
+  className="font-semibold text-slate-900 hover:text-blue-600 hover:underline"
+>
+  {lead.event_name
+    ? `${lead.event_name} ${lead.event_year || ''}`
+    : 'Untitled Lead'}
+</Link>
                         <div className="mt-0.5 text-sm text-slate-500">
                           {lead.hall || 'Hall N/A'}
                           {lead.booth_number ? ` · Booth ${lead.booth_number}` : ''}
